@@ -12,6 +12,7 @@ export default function AdminMediaPage() {
   const [media, setMedia] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [urlModalOpen, setUrlModalOpen] = useState(false);
   const [externalUrl, setExternalUrl] = useState('');
@@ -35,33 +36,43 @@ export default function AdminMediaPage() {
   }, [search]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
 
     setUploading(true);
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('folder', 'editorial');
-
     const token = typeof window !== 'undefined' ? localStorage.getItem('dailylink_token') : null;
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    try {
-      const res = await fetch('/api/media', {
-        method: 'POST',
-        headers,
-        credentials: 'include',
-        body: formData,
-      });
+    let uploaded = 0;
+    let failed = 0;
 
-      if (res.ok) {
-        fetchMedia();
+    for (let i = 0; i < files.length; i++) {
+      setUploadProgress(`Uploading ${i + 1} of ${files.length}...`);
+      const formData = new FormData();
+      formData.append('file', files[i]);
+      formData.append('folder', 'editorial');
+
+      try {
+        const res = await fetch('/api/media', {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          body: formData,
+        });
+        if (res.ok) uploaded += 1;
+        else failed += 1;
+      } catch {
+        failed += 1;
       }
-    } catch {
-      alert('Upload failed');
-    } finally {
-      setUploading(false);
+    }
+
+    setUploading(false);
+    setUploadProgress('');
+    if (uploaded > 0) fetchMedia();
+    if (failed > 0) {
+      alert(`${uploaded} image(s) uploaded. ${failed} failed.`);
     }
   };
 
@@ -137,10 +148,11 @@ export default function AdminMediaPage() {
             {/* Direct file upload */}
             <label className="cursor-pointer inline-flex items-center gap-2 bg-[#0084FF] hover:bg-[#006ED6] text-white font-bold px-4 py-2.5 rounded-xl text-xs transition-colors shadow-md">
               <Upload className="w-4 h-4" />
-              <span>{uploading ? 'Uploading...' : 'Upload File'}</span>
+              <span>{uploading ? uploadProgress || 'Uploading...' : 'Upload Images'}</span>
               <input
                 type="file"
                 accept="image/*,video/*"
+                multiple
                 onChange={handleFileUpload}
                 disabled={uploading}
                 className="hidden"

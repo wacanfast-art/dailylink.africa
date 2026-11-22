@@ -27,14 +27,16 @@ export default function AdminGalleriesPage() {
   const handleUploadGalleryPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    const selected = Array.from(files);
+    e.target.value = '';
     setUploadingPhotos(true);
 
     const token = typeof window !== 'undefined' ? localStorage.getItem('dailylink_token') : null;
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    for (let i = 0; i < selected.length; i++) {
+      const file = selected[i];
       const formDataUpload = new FormData();
       formDataUpload.append('file', file);
       formDataUpload.append('folder', 'galleries');
@@ -246,9 +248,26 @@ export default function AdminGalleriesPage() {
                   label="Gallery Cover Image"
                   type="image"
                   required
+                  multiple
                   value={formData.coverImage}
-                  onChange={(url) => setFormData({ ...formData, coverImage: url })}
-                  placeholder="Paste cover link or upload from your device"
+                  onChange={(url) => setFormData((prev) => ({ ...prev, coverImage: url }))}
+                  onBatchUploaded={(urls) => {
+                    if (urls.length <= 1) return;
+                    setFormData((prev) => {
+                      const extras = urls.filter((url) => url !== (prev.coverImage || urls[0]));
+                      const existing = prev.imageUrls
+                        .split('\n')
+                        .map((line) => line.trim())
+                        .filter(Boolean);
+                      const imageUrls = Array.from(new Set([...existing, ...extras])).join('\n');
+                      return {
+                        ...prev,
+                        coverImage: prev.coverImage || urls[0],
+                        imageUrls,
+                      };
+                    });
+                  }}
+                  placeholder="Paste a cover link, or upload one or many photos"
                 />
 
                 <div className="space-y-2">

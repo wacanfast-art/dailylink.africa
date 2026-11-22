@@ -7,9 +7,11 @@ interface MediaInputProps {
   label: string;
   value: string;
   onChange: (url: string) => void;
+  onBatchUploaded?: (urls: string[]) => void;
   type?: 'image' | 'video' | 'any';
   placeholder?: string;
   required?: boolean;
+  multiple?: boolean;
 }
 
 // Client-side image compression helper to ensure fast, reliable uploads to Supabase Storage
@@ -80,14 +82,19 @@ export default function MediaInput({
   label,
   value,
   onChange,
+  onBatchUploaded,
   type = 'image',
   placeholder,
   required = false,
+  multiple,
 }: MediaInputProps) {
   const [mode, setMode] = useState<'upload' | 'url'>('upload');
   const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [uploadedUrls, setUploadedUrls] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const allowMultiple = multiple ?? type !== 'video';
 
   const accept =
     type === 'video'
@@ -101,60 +108,82 @@ export default function MediaInput({
       ? 'https://www.youtube.com/watch?v=... or https://...'
       : 'https://images.unsplash.com/... or https://...';
 
-  const handleFileUpload = async (file: File) => {
-    setUploading(true);
-    setError(null);
-
+  const uploadOneFile = async (file: File): Promise<string | null> => {
     let fileToUpload = file;
 
-    // 1. Compress image client-side so uploads to Supabase are fast and within serverless body limits
     if (file.type.startsWith('image/')) {
       try {
-        const { uploadFile, dataUrl } = await compressImageFile(file);
+        const { uploadFile } = await compressImageFile(file);
         fileToUpload = uploadFile;
-        onChange(dataUrl);
       } catch (err) {
         console.warn('Image compression note:', err);
       }
     }
 
-    // 2. Upload to /api/media (stored permanently in Supabase Storage)
-    try {
-      const formData = new FormData();
-      formData.append('file', fileToUpload);
-      formData.append('folder', type === 'video' ? 'videos' : 'images');
+    const formData = new FormData();
+    formData.append('file', fileToUpload);
+    formData.append('folder', type === 'video' ? 'videos' : 'images');
 
-      const token = typeof window !== 'undefined' ? localStorage.getItem('dailylink_token') : null;
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('dailylink_token') : null;
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const res = await fetch('/api/media', {
-        method: 'POST',
-        headers,
-        credentials: 'include',
-        body: formData,
-      });
+    const res = await fetch('/api/media', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: formData,
+    });
 
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data?.error || 'Upload failed');
-      }
-
-      if (data?.media?.url) {
-        onChange(data.media.url);
-      }
-    } catch (err: any) {
-      onChange('');
-      setError(err?.message || 'Failed to upload file. Please check Supabase configuration.');
-    } finally {
-      setUploading(false);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || 'Upload failed');
     }
+
+    return data?.media?.url || null;
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      handleFileUpload(file);
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (selected.length === 0) return;
+
+    const files = allowMultiple ? selected : selected.slice(0, 1);
+    setUploading(true);
+    setError(null);
+
+    const urls: string[] = [];
+    const failed: string[] = [];
+
+    for (let i = 0; i < files.length; i++) {
+      setProgress(
+        files.length > 1
+          ? `Uploading ${i + 1} of ${files.length}...`
+          : 'Processing image from device...'
+      );
+      try {
+        const url = await uploadOneFile(files[i]);
+        if (url) urls.push(url);
+        else failed.push(files[i].name);
+      } catch (err: any) {
+        failed.push(files[i].name);
+        if (files.length === 1) {
+          setError(err?.message || 'Failed to upload file. Please check Supabase configuration.');
+        }
+      }
+    }
+
+    setUploading(false);
+    setProgress('');
+
+    if (urls.length > 0) {
+      onChange(urls[0]);
+      setUploadedUrls(urls);
+      onBatchUploaded?.(urls);
+    }
+
+    if (failed.length > 0 && files.length > 1) {
+      setError(`${failed.length} of ${files.length} images failed to upload.`);
     }
   };
 
@@ -206,13 +235,14 @@ export default function MediaInput({
               ref={fileInputRef}
               type="file"
               accept={accept}
+              multiple={allowMultiple}
               onChange={handleFileChange}
               className="hidden"
             />
             {uploading ? (
               <div className="flex items-center gap-2 text-xs font-bold text-[#0084FF]">
                 <Loader2 className="w-5 h-5 animate-spin" />
-                <span>Processing image from device...</span>
+                <span>{progress || 'Processing image from device...'}</span>
               </div>
             ) : (
               <>
@@ -225,12 +255,14 @@ export default function MediaInput({
                 </div>
                 <div>
                   <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200">
-                    Click to browse from your computer / phone
+                    {allowMultiple
+                      ? 'Click to choose one or many images'
+                      : 'Click to browse from your computer / phone'}
                   </p>
                   <p className="text-[10px] text-zinc-500 mt-0.5">
                     {type === 'video'
                       ? 'MP4, WebM, MOV video files'
-                      : 'JPG, PNG, WebP image files (automatic optimization)'}
+                      : 'JPG, PNG, WebP — select several photos at once'}
                   </p>
                 </div>
               </>
@@ -246,6 +278,24 @@ export default function MediaInput({
             placeholder={placeholder || defaultPlaceholder}
             className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-[#0084FF]"
           />
+        </div>
+      )}
+
+      {uploadedUrls.length > 1 && (
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-bold text-zinc-500">
+            {uploadedUrls.length} images uploaded
+          </p>
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {uploadedUrls.map((url) => (
+              <img
+                key={url}
+                src={url}
+                alt=""
+                className="w-12 h-12 rounded-lg object-cover border border-zinc-200 dark:border-zinc-700 shrink-0"
+              />
+            ))}
+          </div>
         </div>
       )}
 
